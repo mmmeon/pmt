@@ -1,0 +1,178 @@
+# pmt — prompt variants for agent harnesses
+
+## Goal
+
+Keep prompts as bare, shareable markdown and generate harness-specific files
+from them: one prompt × several model/effort combinations → one agent file per
+combination. Claude Code is the only target in v1; the design leaves room for
+other harnesses.
+
+## Non-goals (v1)
+
+- Syncing files between harnesses or machines (rulesync, Skillshare do that).
+- Choosing model/effort at call time (subagent-tuner does that).
+- Includes or shared fragments between prompts.
+- Multi-file skills (`references/`, scripts). Single-file prompts only.
+- Aliases: one output file per variant, never two names for the same one.
+
+## Layout
+
+```
+pmt/
+  prompts/          # shareable: bare markdown, no frontmatter
+    general.md
+    research.md
+  manifest.toml     # personal: what to build from which prompt, and how
+  src/              # Rust: manifest parsing, variant expansion, adapters
+```
+
+`prompts/` must stand alone: copying it to someone else gives them every prompt
+with nothing Claude-specific in it. Everything harness-specific lives in
+`manifest.toml` or in the adapters.
+
+## Prompts
+
+- One file per prompt; the file stem is the prompt id (`research.md` → `research`).
+- Plain markdown. A file starting with `---` is an error, to keep frontmatter out.
+- A prompt with no manifest entry is ignored, and `pmt list` reports it as unused.
+
+## Manifest
+
+```toml
+[targets.claude]
+out = "~/.claude"            # root; adapters write agents/, skills/, commands/ under it
+
+[general]
+kind        = "agent"        # agent | skill | command
+description = "General-purpose agent for research, code search and multi-step tasks."
+variants    = ["sonnet:medium", "sonnet:low", "haiku:low"]
+
+[research]
+kind        = "agent"
+description = "Researches a question across sources and reports findings with citations."
+variants = [
+  { model = "opus",   effort = "xhigh", name = "comprehensive-research",
+    when = "Open-ended questions where missing something is costly." },
+  { model = "sonnet", effort = "low",   name = "quick-research",
+    when = "Fact lookups and narrow questions." },
+  "sonnet:medium",
+]
+
+[research.claude]            # passthrough: merged into frontmatter as is
+tools = "Read, Grep, Glob, Bash, WebSearch, WebFetch"
+```
+
+### Fields
+
+| Field | Required | Meaning |
+|---|---|---|
+| `kind` | yes | `agent`, `skill` or `command`; decides the output path |
+| `description` | yes | Neutral description, shared by all variants |
+| `variants` | no | List of variants; omitted means one variant with no model/effort (inherits the session's) |
+| `prompt` | no | Prompt id, if different from the table key (lets two entries share one prompt) |
+| `<harness>` table | no | Passthrough keys for that harness only |
+
+A variant is either the shorthand string `"model:effort"` (either half may be
+`inherit`) or a table:
+
+| Key | Required | Meaning |
+|---|---|---|
+| `model` | no | `fable`, `opus`, `sonnet`, `haiku` or `inherit` (default) |
+| `effort` | no | `low`, `medium`, `high`, `xhigh`, `max` or `inherit` (default) |
+| `name` | no | Output name; replaces the generated one |
+| `when` | no | When to use this variant; added to its description |
+| `<harness>` table | no | Passthrough for this variant only; overrides the entry's |
+
+Unknown keys, models and efforts are errors, not warnings.
+
+### Neutral vocabulary
+
+Model values are Claude family names. Each adapter maps them to its own model
+IDs, and a harness without a family errors. Effort values are the Claude effort
+levels; an adapter for a harness without effort drops it and warns.
+
+## Naming
+
+- Default output name: `<prompt>-<model>-<effort>`, leaving out `inherit` parts
+  (`research-sonnet-medium`, `general-opus`, `general`).
+- `name` replaces the default name entirely. No alias file is written.
+- Two variants resolving to the same name is an error.
+- `pmt list` always shows the mapping (`comprehensive-research = research × opus/xhigh`),
+  so descriptive names stay traceable.
+
+## Description
+
+Each output's description is composed as:
+
+```
+<description> Use when: <when>. Model: <model>, effort: <effort>.
+```
+
+Omitted parts are left out. This is what the main agent reads when choosing a
+subagent, so the `when` line is how cheaper variants get picked.
+
+## Claude adapter
+
+| kind | Output | Frontmatter |
+|---|---|---|
+| agent | `<out>/agents/<name>.md` | `name`, `description`, `model`, `effort`, passthrough |
+| skill | `<out>/skills/<name>/SKILL.md` | `name`, `description`, passthrough |
+| command | `<out>/commands/<name>.md` | `description`, passthrough |
+
+- `inherit` means the key is left out.
+- Skills and commands take no variants in v1: more than one variant, or a
+  model/effort on a skill or command, is an error until it's confirmed that Claude
+  Code honors them there.
+- Passthrough values are written as given; precedence is variant table > entry table > generated keys.
+  Overriding `name` or `description` through passthrough is an error.
+
+## Ownership and pruning
+
+- Every generated file starts its frontmatter with a YAML comment:
+  `# generated by pmt from prompts/<id>.md — do not edit`.
+- `pmt build` deletes files that carry the marker but aren't in the current output
+  (a removed variant or prompt).
+- Files without the marker are never written, overwritten or deleted. If an
+  output path holds an unmarked file, `build` stops with an error naming it.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `pmt build [--out DIR]` | Write all outputs and prune stale ones. `--out` overrides the target root (for tests and dry runs). |
+| `pmt check` | Exit non-zero if output on disk differs from what `build` would write, or if a check below fails. Writes nothing. For a git hook. |
+| `pmt list` | One row per output: name, prompt, model, effort, kind, description size in approx. tokens (chars / 4), and a total. Also lists prompts with no manifest entry. |
+
+### Checks (`check`, also run by `build`)
+
+- Manifest and prompts parse; all ids resolve.
+- No name collisions; no unmarked files in the way.
+- Agent references in skills: scan `<out>/skills/**/SKILL.md` for
+  `subagent_type="<name>"` and warn when `<name>` is neither generated nor
+  built in (`general-purpose`, `Explore`, `Plan`, …).
+
+## Implementation notes
+
+- Rust, one binary. Dependencies: `serde`, `toml`, `clap`; YAML frontmatter is
+  written by hand (flat key/value only) to avoid a YAML crate.
+- Adapters behind a small trait (`fn render(&Entry, &Variant) -> Vec<Output>`), so
+  a second harness is one new module.
+- Output is deterministic (sorted keys, stable order) so `check` is a plain
+  comparison.
+- Tests use synthetic fixtures in a temp dir via `--out`; never the real
+  `~/.claude`.
+
+## First use
+
+1. `general` with `sonnet:medium`, `sonnet:low` and `haiku:low`, plus an `opus:high`
+   variant named for hard work.
+2. A line in `~/.claude/CLAUDE.md` pointing at the variants instead of `general-purpose`.
+3. Point the `deep-research` skill at a generated research variant. It's a
+   synced skill, so this is a local copy, not output of `pmt`.
+
+## Open questions
+
+- Do Claude Code skills and commands honor `model`/`effort` frontmatter? If so,
+  lift the v1 restriction.
+- Should `CLAUDE.md` routing guidance be generated from the manifest?
+- Tier vocabulary (`large`/`mid`/`small`) if a non-Claude harness is added.
