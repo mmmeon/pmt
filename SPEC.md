@@ -221,6 +221,37 @@ to use by default, which to step to, and which built-in to avoid.
 3. Point the `deep-research` skill at a generated research variant. It's a
    synced skill, so this is a local copy, not output of `pmt`.
 
-## Open questions
+## Possible extensions
 
-- Tier vocabulary (`large`/`mid`/`small`) if a non-Claude harness is added.
+### Budget scale
+
+An optional shorthand next to `model:effort`: a variant gives one number for
+how much the task is worth spending on, and each adapter maps every level to a
+(model, effort) pair.
+
+```toml
+[targets.claude.budget]
+1 = "haiku:low"
+2 = "sonnet:low"
+3 = "sonnet:medium"
+4 = "opus:medium"
+5 = "opus:high"
+6 = "opus:xhigh"
+
+[research]
+variants = [3, { budget = 6, name = "comprehensive-research" }]
+```
+
+- For: prompts state only what a task is worth; re-tuning the ladder when a new
+  model ships updates every variant at once; routing order comes for free.
+- Against: combinations not on the ladder can't be expressed through it, and
+  numbers read worse than `"sonnet:medium"`.
+- Both forms coexist: `model`/`effort` stays the primary way; a variant uses one
+  or the other, never both.
+
+### Neutral model tiers
+
+If a non-Claude adapter is added, it can accept tier aliases (`large`/`mid`/
+`small`, or intent names like `fast`/`balanced`/`deep`) next to the family names,
+without breaking existing manifests. Not needed while Claude Code is the only
+target.
