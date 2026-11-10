@@ -40,10 +40,10 @@ with nothing Claude-specific in it. Everything harness-specific lives in
 
 ```toml
 [targets.claude]
-out = "~/.claude"            # root; adapters write agents/, skills/, commands/ under it
+out = "~/.claude"            # root; adapters write agents/ and skills/ under it
 
 [general]
-kind        = "agent"        # agent | skill | command
+kind        = "agent"        # agent | skill
 description = "General-purpose agent for research, code search and multi-step tasks."
 variants    = ["sonnet:medium", "sonnet:low", "haiku:low"]
 
@@ -66,7 +66,7 @@ tools = "Read, Grep, Glob, Bash, WebSearch, WebFetch"
 
 | Field | Required | Meaning |
 |---|---|---|
-| `kind` | yes | `agent`, `skill` or `command`; decides the output path |
+| `kind` | yes | `agent` or `skill`; decides the output path |
 | `description` | yes | Neutral description, shared by all variants |
 | `variants` | no | List of variants; omitted means one variant with no model/effort (inherits the session's) |
 | `prompt` | no | Prompt id, if different from the table key (lets two entries share one prompt) |
@@ -111,18 +111,25 @@ Each output's description is composed as:
 Omitted parts are left out. This is what the main agent reads when choosing a
 subagent, so the `when` line is how cheaper variants get picked.
 
+For skills, `when` goes into the separate `when_to_use` field instead of being
+appended (Claude Code appends it to the listing itself).
+
 ## Claude adapter
 
 | kind | Output | Frontmatter |
 |---|---|---|
 | agent | `<out>/agents/<name>.md` | `name`, `description`, `model`, `effort`, passthrough |
-| skill | `<out>/skills/<name>/SKILL.md` | `name`, `description`, passthrough |
-| command | `<out>/commands/<name>.md` | `description`, passthrough |
+| skill | `<out>/skills/<name>/SKILL.md` | `name`, `description`, `when_to_use`, `model`, `effort`, passthrough |
 
 - `inherit` means the key is left out.
-- Skills and commands take no variants in v1: more than one variant, or a
-  model/effort on a skill or command, is an error until it's confirmed that Claude
-  Code honors them there.
+- No `command` kind: Claude Code has merged commands into skills
+  (`commands/<name>.md` is the older format of the same thing).
+- Skill variants work, with different meaning depending on `context`
+  (set through passthrough):
+  - without `context: fork`, `model`/`effort` apply to the main session for the
+    rest of the turn that invoked the skill;
+  - with `context: fork` (and optionally `agent`), they apply to the forked
+    subagent that runs the skill.
 - Passthrough values are written as given; precedence is variant table > entry table > generated keys.
   Overriding `name` or `description` through passthrough is an error.
 
@@ -147,6 +154,11 @@ subagent, so the `when` line is how cheaper variants get picked.
 
 - Manifest and prompts parse; all ids resolve.
 - No name collisions; no unmarked files in the way.
+- Passthrough keys are checked against the adapter's list of known frontmatter
+  fields and warn when unknown: Claude Code ignores unknown agent fields
+  silently, so a typo (`maxturns`) would otherwise do nothing.
+- Skill `description` + `when_to_use` must fit Claude Code's 1,536-character
+  listing cap.
 - Agent references in skills: scan `<out>/skills/**/SKILL.md` for
   `subagent_type="<name>"` and warn when `<name>` is neither generated nor
   built in (`general-purpose`, `Explore`, `Plan`, …).
@@ -172,7 +184,5 @@ subagent, so the `when` line is how cheaper variants get picked.
 
 ## Open questions
 
-- Do Claude Code skills and commands honor `model`/`effort` frontmatter? If so,
-  lift the v1 restriction.
 - Should `CLAUDE.md` routing guidance be generated from the manifest?
 - Tier vocabulary (`large`/`mid`/`small`) if a non-Claude harness is added.
