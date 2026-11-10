@@ -46,10 +46,13 @@ out = "~/.claude"            # root; adapters write agents/ and skills/ under it
 kind        = "agent"        # agent | skill
 description = "General-purpose agent for research, code search and multi-step tasks."
 variants    = ["sonnet:medium", "sonnet:low", "haiku:low"]
+default     = "general-sonnet-medium"   # routing block, see below
+replaces    = "general-purpose"
 
 [research]
 kind        = "agent"
 description = "Researches a question across sources and reports findings with citations."
+default     = "quick-research"
 variants = [
   { model = "opus",   effort = "xhigh", name = "comprehensive-research",
     when = "Open-ended questions where missing something is costly." },
@@ -70,6 +73,8 @@ tools = "Read, Grep, Glob, Bash, WebSearch, WebFetch"
 | `description` | yes | Neutral description, shared by all variants |
 | `variants` | no | List of variants; omitted means one variant with no model/effort (inherits the session's) |
 | `prompt` | no | Prompt id, if different from the table key (lets two entries share one prompt) |
+| `default` | no | Output name to use for this role unless there's a reason not to; puts the role in the routing block (agents only) |
+| `replaces` | no | Built-in agent this role should be used instead of (`general-purpose`, `Explore`, `Plan`); needs `default` |
 | `<harness>` table | no | Passthrough keys for that harness only |
 
 A variant is either the shorthand string `"model:effort"` (either half may be
@@ -133,6 +138,37 @@ appended (Claude Code appends it to the listing itself).
 - Passthrough values are written as given; precedence is variant table > entry table > generated keys.
   Overriding `name` or `description` through passthrough is an error.
 
+### Routing block in `CLAUDE.md`
+
+The agent listing already carries every variant's name, model/effort and
+`when`, so the block holds only what the listing can't: which variant to use
+by default, which to step to, and which built-in to avoid.
+
+- Written into `<out>/CLAUDE.md`, only between these marker lines; everything
+  outside them is never touched:
+  ```markdown
+  <!-- pmt:begin -->
+  <!-- pmt:end -->
+  ```
+- The markers must appear exactly once each, in order. If they're missing,
+  `build` errors and asks you to add them where the block should go; it never
+  inserts them itself.
+- Only agent entries with `default` appear, in manifest order. Format:
+  ```markdown
+  <!-- pmt:begin -->
+  When delegating, use these agents instead of the built-in ones:
+  - general: `general-sonnet-medium` by default (instead of `general-purpose`).
+    - `general-haiku-low`: <when>
+  - research: `quick-research` by default.
+    - `comprehensive-research`: Open-ended questions where missing something is costly.
+  <!-- pmt:end -->
+  ```
+- Sub-items are the entry's other variants that have a `when`, ordered from
+  cheapest to most expensive (model `haiku` < `sonnet` < `opus` < `fable`, then
+  effort). Variants without `when` are left out of the block; they're still in
+  the agent listing.
+- With no entries using `default`, the block is written empty (markers only).
+
 ## Ownership and pruning
 
 - Every generated file starts its frontmatter with a YAML comment:
@@ -141,6 +177,8 @@ appended (Claude Code appends it to the listing itself).
   (a removed variant or prompt).
 - Files without the marker are never written, overwritten or deleted. If an
   output path holds an unmarked file, `build` stops with an error naming it.
+- `CLAUDE.md` is the one exception: it's hand-written, and pmt owns only the
+  region between its markers (see Routing block).
 
 ## Commands
 
@@ -159,6 +197,10 @@ appended (Claude Code appends it to the listing itself).
   silently, so a typo (`maxturns`) would otherwise do nothing.
 - Skill `description` + `when_to_use` must fit Claude Code's 1,536-character
   listing cap.
+- `default` names an output of the same entry; `replaces` is a known built-in
+  agent; `default`/`replaces` on a skill entry is an error.
+- `CLAUDE.md` markers are present exactly once each, in order (only when some
+  entry uses `default`, or the markers already exist).
 - Agent references in skills: scan `<out>/skills/**/SKILL.md` for
   `subagent_type="<name>"` and warn when `<name>` is neither generated nor
   built in (`general-purpose`, `Explore`, `Plan`, …).
@@ -178,11 +220,12 @@ appended (Claude Code appends it to the listing itself).
 
 1. `general` with `sonnet:medium`, `sonnet:low` and `haiku:low`, plus an `opus:high`
    variant named for hard work.
-2. A line in `~/.claude/CLAUDE.md` pointing at the variants instead of `general-purpose`.
+2. Add the `pmt:begin`/`pmt:end` markers to `~/.claude/CLAUDE.md` and set
+   `default`/`replaces` on `general`, so the routing block points at the
+   variants instead of `general-purpose`.
 3. Point the `deep-research` skill at a generated research variant. It's a
    synced skill, so this is a local copy, not output of `pmt`.
 
 ## Open questions
 
-- Should `CLAUDE.md` routing guidance be generated from the manifest?
 - Tier vocabulary (`large`/`mid`/`small`) if a non-Claude harness is added.
