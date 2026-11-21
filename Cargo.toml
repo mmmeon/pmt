@@ -1,0 +1,10 @@
+[package]
+name = "pmt"
+version = "0.1.0"
+edition = "2021"
+description = "Generate agent and skill files from bare prompts and a manifest"
+license = "MIT"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+toml = { version = "1", features = ["preserve_order"] }
