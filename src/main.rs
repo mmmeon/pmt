@@ -1,6 +1,7 @@
 mod claude;
 mod manifest;
 mod output;
+mod pi;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;

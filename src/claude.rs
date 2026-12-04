@@ -1,6 +1,7 @@
 //! The Claude Code adapter: agents, skills and the routing rules file.
 
-use crate::manifest::{yaml_str, Entry, Kind, Variant};
+use crate::manifest::{render, yaml_str, Entry, Kind, Variant};
+use crate::pi;
 use std::path::PathBuf;
 
 pub const HARNESS: &str = "claude";
@@ -75,6 +76,8 @@ pub struct Output {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub kind: Kind,
+    /// The target this file belongs to.
+    pub harness: &'static str,
     /// Characters the harness loads into every session for this output.
     pub listing_chars: usize,
 }
@@ -94,7 +97,13 @@ impl Adapter for Claude {
 
         // Generated keys first, in a fixed order; passthrough may replace model and effort.
         let mut keys: Vec<(String, String)> = vec![("name".into(), name.clone())];
-        let description = describe(entry, variant);
+        let model = match (&variant.model, &variant.effort) {
+            (Some(m), Some(e)) => format!("Model: {m}, effort: {e}."),
+            (Some(m), None) => format!("Model: {m}."),
+            (None, Some(e)) => format!("Effort: {e}."),
+            (None, None) => String::new(),
+        };
+        let description = describe(entry, variant, &model);
         keys.push(("description".into(), yaml_str(&description)));
         let mut listing_chars = description.chars().count();
         if entry.kind == Kind::Skill {
@@ -126,8 +135,8 @@ impl Adapter for Claude {
                     ));
                 }
                 match keys.iter_mut().find(|(key, _)| key == k) {
-                    Some(slot) => slot.1 = v.clone(),
-                    None => keys.push((k.clone(), v.clone())),
+                    Some(slot) => slot.1 = render(v),
+                    None => keys.push((k.clone(), render(v))),
                 }
             }
         }
@@ -155,6 +164,7 @@ impl Adapter for Claude {
             model: variant.model.clone(),
             effort: variant.effort.clone(),
             kind: entry.kind,
+            harness: HARNESS,
             listing_chars,
         }])
     }
@@ -186,9 +196,9 @@ impl Adapter for Claude {
     }
 }
 
-/// `<description> Use when: <when>. Model: <model>, effort: <effort>.`, omitted parts left out.
-/// A skill's `when` goes to `when_to_use` instead.
-fn describe(entry: &Entry, variant: &Variant) -> String {
+/// `<description> Use when: <when>. <model>`, omitted parts left out, where `<model>` is the
+/// adapter's own sentence about model and effort. A skill's `when` goes to `when_to_use` instead.
+pub fn describe(entry: &Entry, variant: &Variant, model: &str) -> String {
     let mut text = entry.description.trim().to_string();
     if entry.kind == Kind::Agent {
         if let Some(when) = &variant.when {
@@ -198,11 +208,9 @@ fn describe(entry: &Entry, variant: &Variant) -> String {
             ));
         }
     }
-    match (&variant.model, &variant.effort) {
-        (Some(m), Some(e)) => text.push_str(&format!(" Model: {m}, effort: {e}.")),
-        (Some(m), None) => text.push_str(&format!(" Model: {m}.")),
-        (None, Some(e)) => text.push_str(&format!(" Effort: {e}.")),
-        (None, None) => {}
+    if !model.is_empty() {
+        text.push(' ');
+        text.push_str(model);
     }
     text
 }
@@ -230,9 +238,14 @@ pub fn routing(entries: &[Entry]) -> Option<String> {
             .collect();
         others.sort_by_key(|v| v.cost());
         for v in others {
+            let name = v.output_name(&entry.prompt);
+            let how = match v.harness.as_str() {
+                HARNESS => String::new(),
+                pi::HARNESS => format!(" (pi, run with `{} {name} \"<task>\"`)", pi::RUNNER),
+                other => format!(" ({other})"),
+            };
             lines.push(format!(
-                "    - `{}`: {}",
-                v.output_name(&entry.prompt),
+                "    - `{name}`{how}: {}",
                 v.when.as_deref().unwrap_or_default().trim()
             ));
         }

@@ -7,7 +7,9 @@ use toml::{Table, Value};
 /// Cheapest first; the routing file orders variants by this.
 pub const MODELS: [&str; 4] = ["haiku", "sonnet", "opus", "fable"];
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-pub const HARNESSES: [&str; 1] = ["claude"];
+pub const HARNESSES: [&str; 2] = ["claude", "pi"];
+/// The harness a variant renders for when it names none.
+pub const DEFAULT_HARNESS: &str = "claude";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -24,16 +26,39 @@ impl Kind {
     }
 }
 
-/// Passthrough frontmatter for one harness: key to an already rendered scalar.
-pub type Pass = BTreeMap<String, String>;
+/// Passthrough frontmatter for one harness: key to a string, boolean or integer.
+pub type Pass = BTreeMap<String, Value>;
 
-#[derive(Debug, Default)]
+/// A passthrough scalar as a flat YAML value.
+pub fn render(value: &Value) -> String {
+    match value {
+        Value::String(s) => yaml_str(s),
+        other => other.to_string(),
+    }
+}
+
+#[derive(Debug)]
 pub struct Variant {
+    /// Which harness this variant renders for (`claude` or `pi`).
+    pub harness: String,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub name: Option<String>,
     pub when: Option<String>,
     pub pass: BTreeMap<String, Pass>,
+}
+
+impl Default for Variant {
+    fn default() -> Variant {
+        Variant {
+            harness: DEFAULT_HARNESS.to_string(),
+            model: None,
+            effort: None,
+            name: None,
+            when: None,
+            pass: BTreeMap::new(),
+        }
+    }
 }
 
 impl Variant {
@@ -205,6 +230,16 @@ fn parse_variant(at: &str, value: &Value) -> Result<Variant, String> {
             "effort" => variant.effort = choice(at, k, &string(at, k, v)?, &EFFORTS)?,
             "name" => variant.name = Some(string(at, k, v)?),
             "when" => variant.when = Some(string(at, k, v)?),
+            "harness" => {
+                let h = string(at, k, v)?;
+                if !HARNESSES.contains(&h.as_str()) {
+                    return Err(format!(
+                        "{at}: unknown harness `{h}` (known: {})",
+                        HARNESSES.join(", ")
+                    ));
+                }
+                variant.harness = h;
+            }
             h if HARNESSES.contains(&h) => {
                 variant
                     .pass
@@ -213,6 +248,23 @@ fn parse_variant(at: &str, value: &Value) -> Result<Variant, String> {
             _ => return Err(format!("{at}: unknown key `{k}`")),
         }
     }
+    if variant.harness != DEFAULT_HARNESS {
+        let h = &variant.harness;
+        if let Some(model) = &variant.model {
+            return Err(format!(
+                "{at}: model `{model}` is a Claude family name; a {h} variant takes its model from {h}.model"
+            ));
+        }
+        if variant.name.is_none() {
+            return Err(format!("{at}: a {h} variant needs a name"));
+        }
+    }
+    if let Some(other) = variant.pass.keys().find(|k| **k != variant.harness) {
+        return Err(format!(
+            "{at}: a {other} table on a {} variant would never be used",
+            variant.harness
+        ));
+    }
     Ok(variant)
 }
 
@@ -220,17 +272,12 @@ fn parse_pass(at: &str, value: &Value) -> Result<Pass, String> {
     let table = value.as_table().ok_or(format!("{at} must be a table"))?;
     let mut pass = Pass::new();
     for (k, v) in table {
-        let rendered = match v {
-            Value::String(s) => yaml_str(s),
-            Value::Boolean(b) => b.to_string(),
-            Value::Integer(i) => i.to_string(),
-            _ => {
-                return Err(format!(
-                    "{at} {k}: only strings, booleans and integers pass through"
-                ))
-            }
-        };
-        pass.insert(k.clone(), rendered);
+        if !matches!(v, Value::String(_) | Value::Boolean(_) | Value::Integer(_)) {
+            return Err(format!(
+                "{at} {k}: only strings, booleans and integers pass through"
+            ));
+        }
+        pass.insert(k.clone(), v.clone());
     }
     Ok(pass)
 }

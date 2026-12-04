@@ -1,15 +1,23 @@
 //! Planning what should be on disk, and build, check and list over that plan.
 
 use crate::claude::{self, Adapter, Claude, Output};
-use crate::manifest::{Kind, Manifest};
+use crate::manifest::{Kind, Manifest, HARNESSES};
+use crate::pi::{self, Pi};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub struct Plan {
+/// One harness's root and the files pmt wants under it.
+pub struct Target {
+    pub harness: &'static str,
     pub out: PathBuf,
     /// Every file to write, the routing rules file included.
     pub files: Vec<Output>,
+}
+
+pub struct Plan {
+    /// Claude first, then the others; only targets that have a root.
+    pub targets: Vec<Target>,
     pub routing: Option<String>,
     pub unused: Vec<String>,
     pub warnings: Vec<String>,
@@ -20,14 +28,15 @@ pub fn plan(dir: &Path, out_override: Option<&Path>) -> Result<Plan, String> {
     let text = fs::read_to_string(&manifest_path)
         .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
     let manifest = Manifest::parse(&text)?;
-    let out = match out_override {
-        Some(p) => p.to_path_buf(),
-        None => expand_home(
-            manifest
-                .targets
-                .get(claude::HARNESS)
-                .ok_or("manifest.toml: no [targets.claude] out, and no --out given")?,
-        ),
+    // `--out DIR` is the Claude root; any other target goes to `DIR/<harness>`. A non-Claude
+    // target still has to be declared in the manifest.
+    let root = |harness: &str| -> Option<PathBuf> {
+        let declared = manifest.targets.get(harness);
+        match out_override {
+            Some(p) if harness == claude::HARNESS => Some(p.to_path_buf()),
+            Some(p) => declared.map(|_| p.join(harness)),
+            None => declared.map(|d| expand_home(d)),
+        }
     };
 
     let mut errors = Vec::new();
@@ -57,7 +66,6 @@ pub fn plan(dir: &Path, out_override: Option<&Path>) -> Result<Plan, String> {
         prompts.insert(id, body);
     }
 
-    let adapter = Claude;
     let mut files: Vec<Output> = Vec::new();
     let mut used = BTreeSet::new();
     for entry in &manifest.entries {
@@ -74,6 +82,25 @@ pub fn plan(dir: &Path, out_override: Option<&Path>) -> Result<Plan, String> {
                     "[{}]: `{name}` is not usable as a file name",
                     entry.id
                 ));
+                continue;
+            }
+            let adapter: &dyn Adapter = match variant.harness.as_str() {
+                pi::HARNESS => &Pi,
+                _ => &Claude,
+            };
+            if root(&variant.harness).is_none() {
+                errors.push(match out_override {
+                    None => format!(
+                        "[{}] {name}: no [targets.{h}] out, and no --out given",
+                        entry.id,
+                        h = variant.harness
+                    ),
+                    Some(_) => format!(
+                        "[{}] {name}: harness `{h}` has no [targets.{h}] in manifest.toml",
+                        entry.id,
+                        h = variant.harness
+                    ),
+                });
                 continue;
             }
             warnings.extend(adapter.lint(entry, variant));
@@ -106,6 +133,7 @@ pub fn plan(dir: &Path, out_override: Option<&Path>) -> Result<Plan, String> {
             model: None,
             effort: None,
             kind: Kind::Agent,
+            harness: claude::HARNESS,
             listing_chars: text.chars().count(),
         });
     }
@@ -114,12 +142,26 @@ pub fn plan(dir: &Path, out_override: Option<&Path>) -> Result<Plan, String> {
         return Err(errors.join("\n"));
     }
 
-    let generated: BTreeSet<&str> = files
-        .iter()
-        .filter(|f| f.kind == Kind::Agent)
-        .map(|f| f.name.as_str())
-        .collect();
-    warnings.extend(dangling_agent_refs(&out, &generated));
+    let mut targets = Vec::new();
+    for harness in HARNESSES {
+        let Some(out) = root(harness) else { continue };
+        let (mine, rest) = files.into_iter().partition(|f| f.harness == harness);
+        files = rest;
+        targets.push(Target {
+            harness,
+            out,
+            files: mine,
+        });
+    }
+    if let Some(target) = targets.iter().find(|t| t.harness == claude::HARNESS) {
+        let generated: BTreeSet<&str> = target
+            .files
+            .iter()
+            .filter(|f| f.kind == Kind::Agent)
+            .map(|f| f.name.as_str())
+            .collect();
+        warnings.extend(dangling_agent_refs(&target.out, &generated));
+    }
 
     let unused = prompts
         .keys()
@@ -127,8 +169,7 @@ pub fn plan(dir: &Path, out_override: Option<&Path>) -> Result<Plan, String> {
         .cloned()
         .collect();
     Ok(Plan {
-        out,
-        files,
+        targets,
         routing,
         unused,
         warnings,
@@ -148,6 +189,16 @@ fn check_routing_fields(
         return;
     }
     if let Some(default) = &entry.default {
+        if let Some(v) = entry
+            .variants
+            .iter()
+            .find(|v| &v.output_name(&entry.prompt) == default && v.harness != claude::HARNESS)
+        {
+            errors.push(format!(
+                "{at}: default `{default}` is a {} variant; the default must be a Claude agent",
+                v.harness
+            ));
+        }
         if !names.contains(default) {
             errors.push(format!(
                 "{at}: default `{default}` is not one of its outputs ({})",
@@ -294,16 +345,16 @@ struct Diff {
     stale: Vec<PathBuf>,
 }
 
-fn diff(plan: &Plan) -> Diff {
+fn diff(target: &Target) -> Diff {
     let mut d = Diff {
         blocked: vec![],
         missing: vec![],
         changed: vec![],
         stale: vec![],
     };
-    let wanted: BTreeSet<&Path> = plan.files.iter().map(|f| f.rel.as_path()).collect();
-    for file in &plan.files {
-        let path = plan.out.join(&file.rel);
+    let wanted: BTreeSet<&Path> = target.files.iter().map(|f| f.rel.as_path()).collect();
+    for file in &target.files {
+        let path = target.out.join(&file.rel);
         if !path.exists() {
             d.missing.push(file.rel.clone());
         } else if !is_generated(&path) {
@@ -312,7 +363,7 @@ fn diff(plan: &Plan) -> Diff {
             d.changed.push(file.rel.clone());
         }
     }
-    for rel in generated_on_disk(&plan.out) {
+    for rel in generated_on_disk(&target.out) {
         if !wanted.contains(rel.as_path()) {
             d.stale.push(rel);
         }
@@ -321,82 +372,92 @@ fn diff(plan: &Plan) -> Diff {
 }
 
 pub fn build(plan: &Plan) -> Result<(), String> {
-    let d = diff(plan);
-    if !d.blocked.is_empty() {
-        return Err(d
-            .blocked
-            .iter()
-            .map(|rel| {
+    let diffs: Vec<(&Target, Diff)> = plan.targets.iter().map(|t| (t, diff(t))).collect();
+    // Nothing is written anywhere while any target has an unmarked file in the way.
+    let blocked: Vec<String> = diffs
+        .iter()
+        .flat_map(|(t, d)| {
+            d.blocked.iter().map(|rel| {
                 format!(
                     "{} exists and was not generated by pmt; move or remove it, or rename the variant",
-                    plan.out.join(rel).display()
+                    t.out.join(rel).display()
                 )
             })
-            .collect::<Vec<_>>()
-            .join("\n"));
+        })
+        .collect();
+    if !blocked.is_empty() {
+        return Err(blocked.join("\n"));
     }
-    let mut written = 0;
-    for file in &plan.files {
-        if !d.missing.contains(&file.rel) && !d.changed.contains(&file.rel) {
-            continue;
+    for (target, d) in &diffs {
+        let mut written = 0;
+        for file in &target.files {
+            if !d.missing.contains(&file.rel) && !d.changed.contains(&file.rel) {
+                continue;
+            }
+            let path = target.out.join(&file.rel);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
+            fs::write(&path, &file.content).map_err(|e| format!("{}: {e}", path.display()))?;
+            written += 1;
         }
-        let path = plan.out.join(&file.rel);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        for rel in &d.stale {
+            let path = target.out.join(rel);
+            fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if rel.starts_with("skills") {
+                // Only goes if SKILL.md was all it held.
+                let _ = fs::remove_dir(path.parent().unwrap_or(&path));
+            }
         }
-        fs::write(&path, &file.content).map_err(|e| format!("{}: {e}", path.display()))?;
-        written += 1;
-    }
-    for rel in &d.stale {
-        let path = plan.out.join(rel);
-        fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if rel.starts_with("skills") {
-            // Only goes if SKILL.md was all it held.
-            let _ = fs::remove_dir(path.parent().unwrap_or(&path));
+        println!(
+            "{}: wrote {written}, unchanged {}, pruned {}",
+            target.out.display(),
+            target.files.len() - written,
+            d.stale.len()
+        );
+        for rel in &d.stale {
+            println!("  pruned {}", rel.display());
         }
-    }
-    println!(
-        "{}: wrote {written}, unchanged {}, pruned {}",
-        plan.out.display(),
-        plan.files.len() - written,
-        d.stale.len()
-    );
-    for rel in &d.stale {
-        println!("  pruned {}", rel.display());
     }
     Ok(())
 }
 
 /// True when the disk matches the plan.
 pub fn check(plan: &Plan) -> bool {
-    let d = diff(plan);
-    for (label, list) in [
-        ("not generated by pmt, in the way", &d.blocked),
-        ("missing", &d.missing),
-        ("differs", &d.changed),
-        ("stale", &d.stale),
-    ] {
-        for rel in list {
-            println!("{label}: {}", plan.out.join(rel).display());
+    let mut all_clean = true;
+    for target in &plan.targets {
+        let d = diff(target);
+        for (label, list) in [
+            ("not generated by pmt, in the way", &d.blocked),
+            ("missing", &d.missing),
+            ("differs", &d.changed),
+            ("stale", &d.stale),
+        ] {
+            for rel in list {
+                println!("{label}: {}", target.out.join(rel).display());
+            }
         }
+        let clean = d.blocked.is_empty()
+            && d.missing.is_empty()
+            && d.changed.is_empty()
+            && d.stale.is_empty();
+        if clean {
+            println!(
+                "{}: up to date ({} files)",
+                target.out.display(),
+                target.files.len()
+            );
+        }
+        all_clean &= clean;
     }
-    let clean =
-        d.blocked.is_empty() && d.missing.is_empty() && d.changed.is_empty() && d.stale.is_empty();
-    if clean {
-        println!(
-            "{}: up to date ({} files)",
-            plan.out.display(),
-            plan.files.len()
-        );
-    }
-    clean
+    all_clean
 }
 
 pub fn list(plan: &Plan) {
-    let rows: Vec<[String; 6]> = plan
-        .files
+    let files: Vec<&Output> = plan.targets.iter().flat_map(|t| &t.files).collect();
+    let rows: Vec<[String; 7]> = files
         .iter()
-        .filter(|f| f.rel != Path::new(claude::ROUTING_PATH))
+        .filter(|f| !(f.harness == claude::HARNESS && f.rel == Path::new(claude::ROUTING_PATH)))
         .map(|f| {
             [
                 f.name.clone(),
@@ -404,18 +465,22 @@ pub fn list(plan: &Plan) {
                 f.model.clone().unwrap_or_else(|| "inherit".into()),
                 f.effort.clone().unwrap_or_else(|| "inherit".into()),
                 f.kind.as_str().to_string(),
+                f.harness.to_string(),
                 format!("~{}", f.listing_chars / 4),
             ]
         })
         .collect();
-    let header = ["name", "prompt", "model", "effort", "kind", "tokens"].map(String::from);
+    let header = [
+        "name", "prompt", "model", "effort", "kind", "target", "tokens",
+    ]
+    .map(String::from);
     let mut widths = header.clone().map(|h| h.len());
     for row in &rows {
         for (w, cell) in widths.iter_mut().zip(row) {
             *w = (*w).max(cell.len());
         }
     }
-    let print = |row: &[String; 6]| {
+    let print = |row: &[String; 7]| {
         let line: Vec<String> = row
             .iter()
             .zip(&widths)
@@ -427,9 +492,14 @@ pub fn list(plan: &Plan) {
     for row in &rows {
         print(row);
     }
-    let total: usize = plan.files.iter().map(|f| f.listing_chars / 4).sum();
+    // Only Claude's listing and routing file load into every Claude Code session.
+    let total: usize = files
+        .iter()
+        .filter(|f| f.harness == claude::HARNESS)
+        .map(|f| f.listing_chars / 4)
+        .sum();
     println!(
-        "\n{} outputs, ~{total} tokens loaded per session (descriptions and routing)",
+        "\n{} outputs, ~{total} tokens loaded per Claude Code session (descriptions and routing)",
         rows.len()
     );
     if !plan.unused.is_empty() {
