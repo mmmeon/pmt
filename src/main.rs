@@ -1,5 +1,7 @@
 mod claude;
+mod codex;
 mod manifest;
+mod opencode;
 mod output;
 mod pi;
 

@@ -7,7 +7,7 @@ use toml::{Table, Value};
 /// Cheapest first; the routing file orders variants by this.
 pub const MODELS: [&str; 4] = ["haiku", "sonnet", "opus", "fable"];
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-pub const HARNESSES: [&str; 2] = ["claude", "pi"];
+pub const HARNESSES: [&str; 5] = ["claude", "pi", "codex", "opencode", "kilo"];
 /// The harness a variant renders for when it names none.
 pub const DEFAULT_HARNESS: &str = "claude";
 
@@ -39,7 +39,7 @@ pub fn render(value: &Value) -> String {
 
 #[derive(Debug)]
 pub struct Variant {
-    /// Which harness this variant renders for (`claude` or `pi`).
+    /// Which harness this variant renders for (one of `HARNESSES`).
     pub harness: String,
     pub model: Option<String>,
     pub effort: Option<String>,

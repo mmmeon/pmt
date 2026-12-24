@@ -2,7 +2,9 @@
 
 use crate::manifest::{render, yaml_str, Entry, Kind, Variant};
 use crate::pi;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use toml::Value;
 
 pub const HARNESS: &str = "claude";
 pub const ROUTING_PATH: &str = "rules/pmt-routing.md";
@@ -97,12 +99,7 @@ impl Adapter for Claude {
 
         // Generated keys first, in a fixed order; passthrough may replace model and effort.
         let mut keys: Vec<(String, String)> = vec![("name".into(), name.clone())];
-        let model = match (&variant.model, &variant.effort) {
-            (Some(m), Some(e)) => format!("Model: {m}, effort: {e}."),
-            (Some(m), None) => format!("Model: {m}."),
-            (None, Some(e)) => format!("Effort: {e}."),
-            (None, None) => String::new(),
-        };
+        let model = model_sentence(variant.model.as_deref(), variant.effort.as_deref());
         let description = describe(entry, variant, &model);
         keys.push(("description".into(), yaml_str(&description)));
         let mut listing_chars = description.chars().count();
@@ -141,16 +138,7 @@ impl Adapter for Claude {
             }
         }
 
-        let mut content = format!(
-            "---\n{FILE_MARKER}prompts/{}.md — do not edit\n",
-            entry.prompt
-        );
-        for (k, v) in &keys {
-            content.push_str(&format!("{k}: {v}\n"));
-        }
-        content.push_str("---\n\n");
-        content.push_str(body.trim());
-        content.push('\n');
+        let front: String = keys.iter().map(|(k, v)| format!("{k}: {v}\n")).collect();
 
         let rel = match entry.kind {
             Kind::Agent => PathBuf::from(format!("agents/{name}.md")),
@@ -158,7 +146,7 @@ impl Adapter for Claude {
         };
         Ok(vec![Output {
             rel,
-            content,
+            content: markdown(&entry.prompt, &front, body),
             name,
             prompt: entry.prompt.clone(),
             model: variant.model.clone(),
@@ -194,6 +182,55 @@ impl Adapter for Claude {
         warnings.dedup();
         warnings
     }
+}
+
+/// The description's closing sentence about model and effort; empty when both are inherited.
+pub fn model_sentence(model: Option<&str>, effort: Option<&str>) -> String {
+    match (model, effort) {
+        (Some(m), Some(e)) => format!("Model: {m}, effort: {e}."),
+        (Some(m), None) => format!("Model: {m}."),
+        (None, Some(e)) => format!("Effort: {e}."),
+        (None, None) => String::new(),
+    }
+}
+
+/// A generated markdown file: the marker, the given frontmatter lines, then the prompt.
+pub fn markdown(prompt: &str, front: &str, body: &str) -> String {
+    format!(
+        "---\n{FILE_MARKER}prompts/{prompt}.md — do not edit\n{front}---\n\n{}\n",
+        body.trim()
+    )
+}
+
+/// Passthrough for a harness that takes a closed list of string keys: the entry's table, then
+/// the variant's over it. An empty string counts as unset.
+pub fn passthrough<'a>(
+    entry: &'a Entry,
+    variant: &'a Variant,
+    harness: &str,
+    known: &[&str],
+    at: &str,
+) -> Result<BTreeMap<&'a str, String>, String> {
+    let mut pass = BTreeMap::new();
+    for table in [entry.pass.get(harness), variant.pass.get(harness)]
+        .into_iter()
+        .flatten()
+    {
+        for (k, v) in table {
+            if !known.contains(&k.as_str()) {
+                return Err(format!(
+                    "{at}: unknown {harness} key `{k}` (known: {})",
+                    known.join(", ")
+                ));
+            }
+            let Value::String(s) = v else {
+                return Err(format!("{at}: {harness}.{k} must be a string"));
+            };
+            pass.insert(k.as_str(), s.trim().to_string());
+        }
+    }
+    pass.retain(|_, v| !v.is_empty());
+    Ok(pass)
 }
 
 /// `<description> Use when: <when>. <model>`, omitted parts left out, where `<model>` is the
@@ -235,14 +272,15 @@ pub fn routing(entries: &[Entry]) -> Option<String> {
             .variants
             .iter()
             .filter(|v| v.when.is_some() && &v.output_name(&entry.prompt) != default)
+            // Claude Code has no way to run another harness's subagent, except pi's.
+            .filter(|v| [HARNESS, pi::HARNESS].contains(&v.harness.as_str()))
             .collect();
         others.sort_by_key(|v| v.cost());
         for v in others {
             let name = v.output_name(&entry.prompt);
             let how = match v.harness.as_str() {
-                HARNESS => String::new(),
                 pi::HARNESS => format!(" (pi, run with `{} {name} \"<task>\"`)", pi::RUNNER),
-                other => format!(" ({other})"),
+                _ => String::new(),
             };
             lines.push(format!(
                 "    - `{name}`{how}: {}",

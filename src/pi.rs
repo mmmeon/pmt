@@ -1,10 +1,8 @@
 //! The pi adapter: agent files for pi's subagent extension, run through `pi-run`.
 
-use crate::claude::{describe, Adapter, Output, FILE_MARKER};
+use crate::claude::{describe, markdown, passthrough, Adapter, Output};
 use crate::manifest::{yaml_str, Entry, Kind, Variant};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
-use toml::Value;
 
 pub const HARNESS: &str = "pi";
 /// The wrapper that launches a pi agent; the routing file tells the orchestrator to use it.
@@ -24,26 +22,8 @@ impl Adapter for Pi {
             return Err(format!("{at}: skills are not supported by the pi target"));
         }
 
-        // Entry table first, then the variant's, so the variant wins.
-        let mut pass: BTreeMap<&str, String> = BTreeMap::new();
-        for table in [entry.pass.get(HARNESS), variant.pass.get(HARNESS)]
-            .into_iter()
-            .flatten()
-        {
-            for (k, v) in table {
-                if !KEYS.contains(&k.as_str()) {
-                    return Err(format!(
-                        "{at}: unknown pi key `{k}` (known: {})",
-                        KEYS.join(", ")
-                    ));
-                }
-                let Value::String(s) = v else {
-                    return Err(format!("{at}: pi.{k} must be a string"));
-                };
-                pass.insert(k.as_str(), s.trim().to_string());
-            }
-        }
-        let get = |key: &str| pass.get(key).filter(|v| !v.is_empty()).cloned();
+        let pass = passthrough(entry, variant, HARNESS, &KEYS, &at)?;
+        let get = |key: &str| pass.get(key).cloned();
         let model = get("model").ok_or(format!(
             "{at}: pi.model is required (a pi provider/model-id, e.g. opencode/big-pickle)"
         ))?;
@@ -76,20 +56,11 @@ impl Adapter for Pi {
         }
         keys.push(("scope", scope));
 
-        let mut content = format!(
-            "---\n{FILE_MARKER}prompts/{}.md — do not edit\n",
-            entry.prompt
-        );
-        for (k, v) in &keys {
-            content.push_str(&format!("{k}: {v}\n"));
-        }
-        content.push_str("---\n\n");
-        content.push_str(body.trim());
-        content.push('\n');
+        let front: String = keys.iter().map(|(k, v)| format!("{k}: {v}\n")).collect();
 
         Ok(vec![Output {
             rel: PathBuf::from(format!("agents/{name}.md")),
-            content,
+            content: markdown(&entry.prompt, &front, body),
             name,
             prompt: entry.prompt.clone(),
             model: Some(model),

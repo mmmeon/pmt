@@ -6,7 +6,8 @@ Keep prompts as bare, shareable markdown and generate harness-specific files
 from them: one prompt × several model/effort combinations → one agent file per
 combination. Claude Code is the main target; pi (the pi coding agent) is a
 second one, for subagents on non-Claude models that Claude Code launches through
-a wrapper (see pi adapter).
+a wrapper (see pi adapter). Codex, opencode and Kilo get subagents of their own,
+used from inside those harnesses.
 
 ## Non-goals (v1)
 
@@ -62,6 +63,9 @@ out = "~/.claude"            # root; adapters write agents/, skills/ and rules/ 
 [targets.pi]
 out = "~/.local/state/pi-home/.pi/agent"   # only needed when a variant uses harness = "pi"
 
+[targets.codex]              # likewise for codex, opencode and kilo
+out = "~/.local/state/pmt/codex"
+
 [general]
 kind        = "agent"        # agent | skill
 description = "General-purpose agent for research, code search and multi-step tasks."
@@ -105,16 +109,17 @@ A variant is either the shorthand string `"model:effort"` (either half may be
 
 | Key | Required | Meaning |
 |---|---|---|
-| `harness` | no | `claude` (default) or `pi`: the one target this variant renders for |
-| `model` | no | `fable`, `opus`, `sonnet`, `haiku` or `inherit` (default). Claude only: a pi variant names its model in `pi.model`, and a family name here is an error |
+| `harness` | no | `claude` (default), `pi`, `codex`, `opencode` or `kilo`: the one target this variant renders for |
+| `model` | no | `fable`, `opus`, `sonnet`, `haiku` or `inherit` (default). Claude only: any other variant names its model in `<harness>.model`, and a family name here is an error |
 | `effort` | no | `low`, `medium`, `high`, `xhigh`, `max` or `inherit` (default) |
-| `name` | pi: yes | Output name; replaces the generated one. Required for pi variants |
+| `name` | not for `claude` | Output name; replaces the generated one. Required for every other harness |
 | `when` | no | When to use this variant; added to its description |
 | `<harness>` table | no | Passthrough for this variant only; overrides the entry's. Only the variant's own harness; another harness's table is an error |
 
 The shorthand string is always a Claude variant. A variant whose `harness` has
 no `[targets.<harness>]` table is an error naming the entry (for `claude`,
-`--out` stands in for the table, as before).
+`--out` stands in for the table, as before). Two targets with the same `out` are
+an error: each would prune the other's files.
 
 Unknown keys, models and efforts are errors, not warnings. An error names the
 entry it is in, and nothing is written when there is one.
@@ -124,17 +129,19 @@ table) is an error: frontmatter is written flat.
 
 ### Neutral vocabulary
 
-Model values are Claude family names, used by the Claude adapter only. The pi
-adapter takes an explicit pi `provider/model-id` from passthrough `pi.model`
-instead (see Neutral model tiers under Possible extensions). Effort values are
-the Claude effort levels; the pi adapter writes them as pi's `thinking` level.
+Model values are Claude family names, used by the Claude adapter only. The other
+adapters take that harness's own model id from passthrough (`pi.model`,
+`codex.model`, …) instead (see Neutral model tiers under Possible extensions).
+Effort values are the Claude effort levels; each adapter writes them under its
+harness's name for them (pi's `thinking`, Codex's `model_reasoning_effort`,
+opencode's and Kilo's model variant).
 
 ## Naming
 
 - Default output name: `<prompt>-<model>-<effort>`, leaving out `inherit` parts
   (`research-sonnet-medium`, `general-opus`, `general`).
 - `name` replaces the default name entirely. No alias file is written.
-- A pi variant has no generated name: `name` is required. A pi model id
+- Only Claude variants have a generated name; for the others `name` is required. A pi model id
   (`openrouter/nvidia/nemotron-3-ultra-550b-a55b:free`) makes a poor file name,
   and the name is what the orchestrator types after `pi-run`.
 - A name is letters, digits, `-` and `_`, starting with a letter or digit, since
@@ -154,7 +161,8 @@ Each output's description is composed as:
 
 Omitted parts are left out. This is what the main agent reads when choosing a
 subagent, so the `when` line is how cheaper variants get picked. A pi variant
-ends with `Model: <pi.model>, thinking: <effort>.` instead.
+ends with `Model: <pi.model>, thinking: <effort>.` instead; Codex, opencode and
+Kilo variants use the Claude wording with their own model id.
 
 For skills, `when` goes into the separate `when_to_use` field instead of being
 appended (Claude Code appends it to the listing itself).
@@ -221,7 +229,85 @@ scope: public
 <prompt body>
 ```
 
-### Routing rules file
+## Codex adapter
+
+| kind | Output | Keys |
+|---|---|---|
+| agent | `<out>/agents/<name>.toml` | `name`, `description`, `model`, `model_reasoning_effort`, `model_reasoning_summary`, `model_verbosity`, `developer_instructions` |
+| skill | — | error: not supported by the codex target |
+
+Checked against Codex 0.180.0 (source, docs and a run).
+
+- Codex loads every `.toml` under `$CODEX_HOME/agents/` (`~/.codex/agents/`) as a
+  subagent role, which the main agent picks by name when it spawns one. The
+  prompt is `developer_instructions`; the marker is a comment on the first line.
+- `effort` is `model_reasoning_effort`. Codex takes all five levels under the same
+  names. A model or effort that is left out is inherited from the parent session.
+- Passthrough keys under `codex` are a closed list, all optional strings: `model`,
+  `model_reasoning_summary` and `model_verbosity`. A role file parses as a whole
+  Codex config, but Codex applies only model settings and features being switched
+  off, and drops the rest without a word. In particular **a role can't be made
+  read-only**: `sandbox_mode` in it does nothing, so pmt refuses the key. The
+  parent session's sandbox and approvals always apply.
+- An empty prompt is an error, since Codex skips a role with no instructions.
+
+## opencode and Kilo adapter
+
+One adapter serves both, since Kilo is an opencode fork.
+
+| kind | Output | Frontmatter |
+|---|---|---|
+| agent | `<out>/agents/<name>.md` | `name`, `description`, `mode`, `model`, permissions |
+| skill | — | error: not supported by these targets |
+
+Checked against opencode 2.6.7 and Kilo 7.11.2 (source, docs and a run).
+
+- Both load `agents/**/*.md` from their config folder (`~/.config/opencode/`,
+  `~/.config/kilo/`), with the body as the system prompt.
+- They differ in two fields. opencode 2 has new ones and asks new files not to use
+  the old; Kilo reads only the old:
+
+  | | opencode | Kilo |
+  |---|---|---|
+  | `effort` | `model: <model>#<effort>` | `model: <model>` and `variant: <effort>` |
+  | `tools` | `permissions:`, a list of action, resource and effect | `permission:`, a map |
+
+- Passthrough keys under `opencode` or `kilo` are a closed list of optional strings:
+
+  | Key | Meaning |
+  |---|---|
+  | `model` | `provider/model-id`, e.g. `opencode/big-pickle`; inherited from the parent session when left out |
+  | `mode` | `subagent` (default), `primary` or `all`. Always written, since the two harnesses default differently |
+  | `tools` | Comma-separated tool names: everything else is denied. All tools when left out |
+
+- `effort` needs `model`: a reasoning variant belongs to one model. Which variants a
+  model has is not something pmt can check. With one it lacks, opencode fails the
+  subagent's run and Kilo ignores it.
+- `tools` takes each harness's own permission names. The shell is `shell` in
+  opencode and `bash` in Kilo, starting a subagent is `subagent` and `task`, and
+  `edit` covers every file change in both. The other harness's name, or `write` or
+  `patch`, is an error, since it would match nothing.
+- An allowlist keeps two of their defaults: reading a `.env` file asks, and so does
+  touching anything outside the project unless `external_directory` is listed.
+- Kilo replaces `{env:NAME}` and `{file:path}` in an agent's prompt with their
+  values, so a prompt built for Kilo should not contain either.
+
+## Mounting outputs into a jail
+
+Each of these adapters writes only to `<out>/agents/`, so a harness running with an
+empty config folder needs one read-only mount to get its agents:
+
+| Harness | Mount | At |
+|---|---|---|
+| Codex | `<out>/agents` | `$CODEX_HOME/agents` |
+| opencode | `<out>/agents` | `~/.config/opencode/agents` |
+| Kilo | `<out>/agents` | `~/.config/kilo/agents` |
+
+Use an `out` that the jail can't write and that holds nothing else, such as
+`~/.local/state/pmt/<harness>`. `agents/` first exists after a build with at least
+one variant for that harness, and stays when its last file is pruned.
+
+## Routing rules file
 
 The agent listing already carries every variant's name, model/effort and
 `when`, so the routing file holds only what the listing can't: which variant
@@ -254,6 +340,9 @@ to use by default, which to step to, and which built-in to avoid.
   subagents. Their model has no place on the Claude cost scale, so they sort
   after the Claude variants. A pi variant can't be a role's `default` (error).
   With no pi variants the file is the same as before pi existed.
+- Codex, opencode and Kilo variants are left out, and can't be a role's `default`
+  either: Claude Code can't start another harness's subagent. Those harnesses show
+  their main agent each description, `when` included. They get no routing text.
 - With no entries using `default`, the file isn't written (and an existing
   generated one is pruned).
 - `pmt list` prints the routing text after the output table, so it stays
@@ -263,7 +352,8 @@ to use by default, which to step to, and which built-in to avoid.
 
 - Every generated file carries a marker: a YAML comment opening the frontmatter
   (`# generated by pmt from prompts/<id>.md — do not edit`) for agents and
-  skills, or an HTML comment on the first line for the routing rules file.
+  skills, the same comment on the first line of a Codex TOML file, or an HTML
+  comment on the first line for the routing rules file.
   Claude Code loads an agent whose frontmatter opens with the comment.
 - `pmt build` deletes files that carry the marker but aren't in the current output
   (a removed variant or prompt).
@@ -301,11 +391,12 @@ root stops the build before anything is written.
 - No name collisions; no unmarked files in the way.
 - Passthrough keys are checked against the adapter's list of known frontmatter
   fields and warn when unknown: Claude Code ignores unknown agent fields
-  silently, so a typo (`maxturns`) would otherwise do nothing. For pi the list
-  is short and fixed, and an unknown key is an error.
+  silently, so a typo (`maxturns`) would otherwise do nothing. For the other
+  harnesses the list is short and fixed, and an unknown key is an error.
 - pi variants: `name` and `pi.model` are present, `model` is absent or
   `inherit`, `pi.scope` is `public`, the kind is `agent`, the entry's `default`
-  is not one of them, and `[targets.pi]` exists.
+  is not one of them, and `[targets.pi]` exists. Codex, opencode and Kilo variants
+  likewise, except that their model is optional; see each adapter for its own.
 - Skill `description` + `when_to_use` must fit Claude Code's 1,536-character
   listing cap.
 - `default` names an output of the same entry; `replaces` is a known built-in
@@ -330,8 +421,9 @@ root stops the build before anything is written.
 - Adapters behind a small trait, so a second harness is one new module:
   `render(&Entry, &Variant, body) -> Result<Vec<Output>, String>` for the files,
   and `lint(&Entry, &Variant) -> Vec<String>` for warnings. `src/claude.rs`
-  holds the trait and the Claude adapter, `src/pi.rs` the pi adapter; each
-  variant goes to the adapter its `harness` names.
+  holds the trait and the Claude adapter, `src/pi.rs` the pi adapter,
+  `src/codex.rs` the Codex one and `src/opencode.rs` the one for opencode and
+  Kilo; each variant goes to the adapter its `harness` names.
 - Output is deterministic: generated keys in a fixed order (`name`,
   `description`, `when_to_use`, `model`, `effort`), then passthrough keys
   sorted. `check` is a plain comparison.
@@ -429,7 +521,7 @@ different variants. See Machines for why it isn't needed yet.
 
 ### Neutral model tiers
 
-The pi adapter takes explicit `pi.model` ids for now, and a pi variant has a
+The other adapters take explicit model ids for now, and a variant for one has a
 `harness` of its own rather than sharing a model name with a Claude variant.
 Tier aliases (`large`/`mid`/`small`, or intent names like `fast`/`balanced`/
 `deep`) could later map to a model per target, so one variant renders for

@@ -1,7 +1,9 @@
 //! Planning what should be on disk, and build, check and list over that plan.
 
 use crate::claude::{self, Adapter, Claude, Output};
+use crate::codex::{self, Codex};
 use crate::manifest::{Kind, Manifest, HARNESSES};
+use crate::opencode::{KILO, OPENCODE};
 use crate::pi::{self, Pi};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -86,6 +88,9 @@ pub fn plan(dir: &Path, out_override: Option<&Path>) -> Result<Plan, String> {
             }
             let adapter: &dyn Adapter = match variant.harness.as_str() {
                 pi::HARNESS => &Pi,
+                codex::HARNESS => &Codex,
+                h if h == OPENCODE.harness => &OPENCODE,
+                h if h == KILO.harness => &KILO,
                 _ => &Claude,
             };
             if root(&variant.harness).is_none() {
@@ -142,9 +147,17 @@ pub fn plan(dir: &Path, out_override: Option<&Path>) -> Result<Plan, String> {
         return Err(errors.join("\n"));
     }
 
-    let mut targets = Vec::new();
+    let mut targets: Vec<Target> = Vec::new();
     for harness in HARNESSES {
         let Some(out) = root(harness) else { continue };
+        // Each target prunes what it did not plan, so two in one place would undo each other.
+        if let Some(other) = targets.iter().find(|t| t.out == out) {
+            return Err(format!(
+                "[targets.{}] and [targets.{harness}] have the same out, {}",
+                other.harness,
+                out.display()
+            ));
+        }
         let (mine, rest) = files.into_iter().partition(|f| f.harness == harness);
         files = rest;
         targets.push(Target {
@@ -297,11 +310,15 @@ fn expand_home(path: &Path) -> PathBuf {
     }
 }
 
-/// Whether a file on disk carries pmt's marker.
+/// Whether a file on disk carries pmt's marker: on the first line of a TOML file or the routing
+/// file, or opening the frontmatter.
 fn is_generated(path: &Path) -> bool {
     let Ok(text) = fs::read_to_string(path) else {
         return false;
     };
+    if path.extension().is_some_and(|e| e == "toml") {
+        return text.starts_with(claude::FILE_MARKER);
+    }
     text.starts_with(claude::ROUTING_MARKER)
         || text
             .strip_prefix("---\n")
@@ -314,7 +331,8 @@ fn generated_on_disk(out: &Path) -> Vec<PathBuf> {
     if let Ok(listing) = fs::read_dir(out.join("agents")) {
         for item in listing.flatten() {
             let path = item.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("md") && is_generated(&path) {
+            let ext = path.extension().and_then(|e| e.to_str());
+            if matches!(ext, Some("md" | "toml")) && is_generated(&path) {
                 found.push(PathBuf::from("agents").join(item.file_name()));
             }
         }

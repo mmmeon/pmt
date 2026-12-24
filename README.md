@@ -8,8 +8,9 @@ target: pmt writes `agents/`, `skills/` and `rules/` under the target root that 
 names (`[targets.claude] out`, e.g. `~/.claude`). A variant with `harness = "pi"` becomes an agent
 file for the pi coding agent instead (`[targets.pi] out`, written to `<out>/agents/`), launched
 by `pi-run <name> "<task>"`; the Claude routing file lists such variants so Claude Code knows to
-use them. Every file pmt writes carries a marker, so it prunes its own stale outputs and never
-touches hand-written files.
+use them. `harness = "codex"`, `"opencode"` or `"kilo"` writes a subagent for use inside that
+harness, also to `<out>/agents/`. Every file pmt writes carries a marker, so it prunes its own
+stale outputs and never touches hand-written files.
 
 ## Layout
 
@@ -17,6 +18,8 @@ touches hand-written files.
 - `src/manifest.rs`: `manifest.toml` parsing: what to build from which prompt, and how.
 - `src/claude.rs`: the Claude Code adapter (paths, frontmatter, routing file).
 - `src/pi.rs`: the pi adapter (agent files for pi's subagent extension).
+- `src/codex.rs`: the Codex adapter (TOML subagent roles).
+- `src/opencode.rs`: the opencode adapter, which also serves Kilo.
 - `src/output.rs`: the plan of what should be on disk, and `build`, `check` and `list` over it.
 - `tests/flow.rs`: end-to-end tests.
 
@@ -36,9 +39,10 @@ pmt list      # outputs, their sizes in tokens, unused prompts and the routing t
 ```
 
 Every command takes `-C DIR` for the inputs directory and `--out DIR` to override the target
-roots (Claude at `DIR`, pi at `DIR/pi`).
+roots (Claude at `DIR`, every other target at `DIR/<harness>`).
 
 ## Docs
 
-[SPEC.md](SPEC.md): the manifest format, naming, the Claude and pi adapters, the routing rules file,
-ownership and pruning, checks, and how the tool, inputs and outputs reach other machines.
+[SPEC.md](SPEC.md): the manifest format, naming, the adapter for each harness, mounting the outputs
+into a jail, the routing rules file, ownership and pruning, checks, and how the tool, inputs and
+outputs reach other machines.
