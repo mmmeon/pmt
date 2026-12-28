@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 description = "Generate agent and skill files from bare prompts and a manifest"
 license = "MIT"
+repository = "https://github.com/mmmeon/pmt"
+readme = "README.md"
+rust-version = "1.85"
+# The name is taken on crates.io by an unrelated crate.
+publish = false
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }

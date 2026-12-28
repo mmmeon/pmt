@@ -800,3 +800,31 @@ fn two_targets_cannot_share_an_out() {
     );
     assert!(!shared.exists());
 }
+
+#[test]
+fn the_example_builds_without_warnings() {
+    let s = Scratch::new("", &[]);
+    let run = |command: &str| {
+        Command::new(env!("CARGO_BIN_EXE_pmt"))
+            .args(["-C", concat!(env!("CARGO_MANIFEST_DIR"), "/example")])
+            .arg(command)
+            .arg("--out")
+            .arg(s.root.join("out"))
+            .output()
+            .unwrap()
+    };
+    let built = run("build");
+    assert!(built.status.success(), "{}", stderr(&built));
+    assert_eq!(stderr(&built), "");
+    for rel in [
+        "agents/reviewer.md",
+        "agents/quick-review.md",
+        "agents/general-sonnet-medium.md",
+        "agents/general-haiku-low.md",
+        "skills/changelog/SKILL.md",
+        "rules/pmt-routing.md",
+    ] {
+        assert!(s.out(rel).exists(), "{rel} was not written");
+    }
+    assert!(run("check").status.success());
+}

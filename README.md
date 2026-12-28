@@ -1,48 +1,89 @@
 # pmt
 
-Generates agent and skill files for agent harnesses from bare markdown prompts and a manifest. One
-prompt with several model and effort combinations becomes one agent file per combination, and a
-routing rules file says which variant to use by default. Prompts stay plain markdown with nothing
-harness-specific in them; everything else lives in `manifest.toml`. Claude Code is the main
-target: pmt writes `agents/`, `skills/` and `rules/` under the target root that the manifest
-names (`[targets.claude] out`, e.g. `~/.claude`). A variant with `harness = "pi"` becomes an agent
-file for the pi coding agent instead (`[targets.pi] out`, written to `<out>/agents/`), launched
-by `pi-run <name> "<task>"`; the Claude routing file lists such variants so Claude Code knows to
-use them. `harness = "codex"`, `"opencode"` or `"kilo"` writes a subagent for use inside that
-harness, also to `<out>/agents/`. Every file pmt writes carries a marker, so it prunes its own
-stale outputs and never touches hand-written files.
+Generates agent and skill files for coding agents from plain markdown prompts and one manifest.
 
-## Layout
+Write a prompt once, list the model and effort combinations you want, and pmt writes one agent file
+per combination. For Claude Code it also writes a rules file that says which variant to use by
+default. Prompts have no frontmatter and nothing harness-specific in them; that all lives in
+`manifest.toml`.
 
-- `src/main.rs`: the CLI (`build`, `check`, `list`).
-- `src/manifest.rs`: `manifest.toml` parsing: what to build from which prompt, and how.
-- `src/claude.rs`: the Claude Code adapter (paths, frontmatter, routing file).
-- `src/pi.rs`: the pi adapter (agent files for pi's subagent extension).
-- `src/codex.rs`: the Codex adapter (TOML subagent roles).
-- `src/opencode.rs`: the opencode adapter, which also serves Kilo.
-- `src/output.rs`: the plan of what should be on disk, and `build`, `check` and `list` over it.
-- `tests/flow.rs`: end-to-end tests.
+```toml
+[targets.claude]
+out = "~/.claude"
 
-The inputs are kept outside this repository, in one directory with `prompts/` and
-`manifest.toml`. pmt finds it from `-C DIR`, else the current directory if it has a
-`manifest.toml`, else `$XDG_CONFIG_HOME/pmt`.
-
-## Building and running
-
-```
-cargo install --path .
-cargo test
-
-pmt build     # write all outputs and prune stale ones
-pmt check     # exit non-zero if outputs are out of date; writes nothing
-pmt list      # outputs, their sizes in tokens, unused prompts and the routing text
+[reviewer]                  # uses prompts/reviewer.md
+kind        = "agent"
+description = "Read-only review of a change or a plan. Reports findings, never edits."
+default     = "reviewer"
+variants = [
+  { model = "opus",   effort = "high",   name = "reviewer" },
+  { model = "sonnet", effort = "medium", name = "quick-review",
+    when = "A small diff or a single file." },
+]
 ```
 
-Every command takes `-C DIR` for the inputs directory and `--out DIR` to override the target
-roots (Claude at `DIR`, every other target at `DIR/<harness>`).
+This gives `~/.claude/agents/reviewer.md`, `~/.claude/agents/quick-review.md` and
+`~/.claude/rules/pmt-routing.md`.
+
+## Install
+
+pmt is not on crates.io; the `pmt` crate there is an unrelated project. With Rust 1.85 or later:
+
+```
+cargo install --locked --git https://github.com/mmmeon/pmt
+```
+
+Or, from a clone, `cargo install --locked --path .`.
+
+It is developed and tested on Linux.
+
+## Try it
+
+[example/](example/) is a small working setup. From a clone of this repository, with `--out` sending
+the files somewhere harmless:
+
+```
+pmt -C example list
+pmt -C example build --out /tmp/pmt-demo
+```
+
+To start your own, copy it to `~/.config/pmt`, edit it, and run `pmt build`.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `pmt build` | Writes all outputs and deletes generated files that are no longer in the manifest |
+| `pmt check` | Exits non-zero if the outputs are out of date; writes nothing |
+| `pmt list` | Shows the outputs, their approximate size in tokens, unused prompts and the routing text |
+
+- `-C DIR` names the directory with `manifest.toml` and `prompts/`. Without it, pmt uses the current
+  directory if it has a `manifest.toml`, then `$XDG_CONFIG_HOME/pmt` (`~/.config/pmt`).
+- `--out DIR` replaces the target roots: Claude at `DIR`, every other target at `DIR/<harness>`.
+
+Every generated file carries a marker. pmt only overwrites or deletes files that have it, so
+hand-written agents and skills can sit beside generated ones. If a hand-written file is where an
+output should go, `build` stops and writes nothing.
+
+## Harnesses
+
+| `harness` | Writes | Notes |
+|---|---|---|
+| `claude` (default) | agents, skills, routing rules | |
+| `codex` | agents | |
+| `opencode`, `kilo` | agents | |
+| `pi` | agents | Needs a pi subagent extension that reads these files. The routing rules tell Claude Code to launch them with `pi-run <name> "<task>"`, a wrapper you provide; pmt includes neither. |
 
 ## Docs
 
-[SPEC.md](SPEC.md): the manifest format, naming, the adapter for each harness, mounting the outputs
-into a jail, the routing rules file, ownership and pruning, checks, and how the tool, inputs and
-outputs reach other machines.
+[SPEC.md](SPEC.md) covers the full manifest format, each harness's adapter, naming, pruning and the
+checks.
+
+## Development
+
+`cargo test` runs the end-to-end tests in `tests/flow.rs`. They write to a temporary directory, never
+to your real configuration.
+
+## License
+
+[MIT](LICENSE)

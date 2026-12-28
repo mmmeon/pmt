@@ -61,7 +61,7 @@ TOML 1.1, so an inline table may span lines, as the variants below do.
 out = "~/.claude"            # root; adapters write agents/, skills/ and rules/ under it
 
 [targets.pi]
-out = "~/.local/state/pi-home/.pi/agent"   # only needed when a variant uses harness = "pi"
+out = "~/.pi/agent"          # only needed when a variant uses harness = "pi"
 
 [targets.codex]              # likewise for codex, opencode and kilo
 out = "~/.local/state/pmt/codex"
@@ -194,7 +194,8 @@ appended (Claude Code appends it to the listing itself).
 | skill | — | error: not supported by the pi target |
 
 - pi's subagent extension reads this file. Claude Code launches it through a
-  sandboxed wrapper, `pi-run <name> "<task>"`, not through its Agent tool.
+  wrapper, `pi-run <name> "<task>"`, not through its Agent tool. pmt includes
+  neither the extension nor the wrapper; both are the user's to provide.
 - Keys are written in the fixed order above and nothing else. `name` and
   `description` are built as for Claude agents; `model`, `fallback`, `tools`
   and `scope` come from passthrough; `thinking` is the variant's `effort`
@@ -409,7 +410,7 @@ root stops the build before anything is written.
 
 ## Implementation notes
 
-- Rust, one binary, installed with `cargo install --path .` and run from
+- Rust, one binary, installed with `cargo install --locked --path .` and run from
   cargo's bin directory.
 - Dependencies: `toml` (1.x, for TOML 1.1; `preserve_order`, since the routing
   file follows manifest order) and `clap`. The manifest is walked by hand
@@ -438,7 +439,7 @@ outputs are built in place:
 
 | Piece | Where | Reaches another machine by |
 |---|---|---|
-| The tool | this repository | clone, `cargo install --path .` |
+| The tool | this repository | clone, `cargo install --locked --path .` |
 | The inputs | `~/.config/pmt`, from a dotfiles repository | `git pull` |
 | The outputs | the target root on each machine | `pmt build` there |
 
@@ -455,30 +456,6 @@ outputs are built in place:
   isn't needed until two machines want different variants.
 - Hand-written agents and skills are synced however the user likes (stow links
   work); pmt ignores them because they are unmarked.
-
-## In use
-
-1. `reviewer`: `reviewer` (opus, high) as the default, and `quick-review`
-   (sonnet, medium) for small diffs. Passthrough `tools` makes both read-only.
-2. `fixer`: `fixer` (sonnet, medium) as the default, and the generated name
-   `fixer-haiku-low` for one-file mechanical edits.
-3. `researcher`: `quick-research` (sonnet, low) as the default and
-   `comprehensive-research` (opus, high). Passthrough `tools` leaves out the
-   harness's page-fetch tool, so workers read through the `page` command.
-4. `report-writer` (opus, medium): writes one report from the workers' notes.
-5. `research`, a skill with no model or effort: the coordinator that splits a
-   question, briefs the workers and the writer, and reports back. It replaces
-   the synced `deep-research` skill, which is Claude-only, spawns
-   `general-purpose` agents on the session's model, and cannot be edited in
-   place. The three prompts are bare markdown and name the agents by role, so
-   another harness's adapter can generate the same set.
-6. `reviewer`, `fixer` and `researcher` set `default`, so the routing rules file
-   names them. None sets `replaces`: no built-in does their job.
-7. `general` (sonnet, medium, with `general-haiku-low` and
-   `general-opus-medium`): takes one self-contained task from another agent.
-   It sets `default` and is the one entry that sets `replaces`
-   (`general-purpose`). When to delegate is a hand-written section in
-   `~/.claude/CLAUDE.md`; the routing file only says which agent.
 
 ## Possible extensions
 

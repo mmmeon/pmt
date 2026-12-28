@@ -1,0 +1,29 @@
+[targets.claude]
+out = "~/.claude"
+
+[reviewer]
+kind        = "agent"
+description = "Read-only review of a change or a plan. Reports findings, never edits."
+default     = "reviewer"
+variants = [
+  { model = "opus",   effort = "high",   name = "reviewer" },
+  { model = "sonnet", effort = "medium", name = "quick-review",
+    when = "A small diff or a single file." },
+]
+
+[reviewer.claude]           # copied into the frontmatter as is
+tools = "Read, Grep, Glob, Bash"
+
+[general]
+kind        = "agent"
+description = "Takes one self-contained task and carries it through."
+default     = "general-sonnet-medium"
+replaces    = "general-purpose"
+variants = [
+  "sonnet:medium",
+  { model = "haiku", effort = "low", when = "Lookups and mechanical steps." },
+]
+
+[changelog]
+kind        = "skill"
+description = "Drafts a changelog entry from the commits since the last tag."
